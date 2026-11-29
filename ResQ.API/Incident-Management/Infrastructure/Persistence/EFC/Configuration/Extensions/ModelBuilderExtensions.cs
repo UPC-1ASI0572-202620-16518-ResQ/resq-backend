@@ -46,6 +46,7 @@ public static class ModelBuilderExtensions
         builder.Entity<IncidentHumanAction>().HasKey(action => action.Id);
         builder.Entity<IncidentHumanAction>()
             .Property(action => action.IncidentId)
+            .HasColumnName("incident_id")
             .HasConversion(id => id.Value, value => new IncidentId(value))
             .IsRequired();
         builder.Entity<IncidentHumanAction>().Property(action => action.ActionCode).HasMaxLength(80).IsRequired();
@@ -58,6 +59,7 @@ public static class ModelBuilderExtensions
         builder.Entity<IncidentSafetyVerification>().HasKey(verification => verification.Id);
         builder.Entity<IncidentSafetyVerification>()
             .Property(verification => verification.IncidentId)
+            .HasColumnName("incident_id")
             .HasConversion(id => id.Value, value => new IncidentId(value))
             .IsRequired();
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.Reason).HasMaxLength(1000).IsRequired();
