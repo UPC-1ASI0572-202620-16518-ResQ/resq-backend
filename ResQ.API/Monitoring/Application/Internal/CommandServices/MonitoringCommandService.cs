@@ -123,6 +123,20 @@ public class MonitoringCommandService(
 
             await unitOfWork.CompleteAsync();
         }
+        else if (zoneState?.ActiveRiskId is { } activeRiskId)
+        {
+            // The zone risk ends when the device that produced the evidence reports the same variable
+            // again and that reading no longer satisfies the rule. Other variables never clear it.
+            var source = await riskDetectionContextFacade.GetDetectionSourceAsync(command.OrganizationId, activeRiskId);
+            if (source is null ||
+                (source.DeviceId == command.DeviceId &&
+                 string.Equals(source.VariableType, variableType, StringComparison.OrdinalIgnoreCase) &&
+                 command.MeasuredAt > source.LastEvidenceAt))
+            {
+                zoneState.ClearRisk();
+                await unitOfWork.CompleteAsync();
+            }
+        }
 
         return (measurement, evaluation);
     }

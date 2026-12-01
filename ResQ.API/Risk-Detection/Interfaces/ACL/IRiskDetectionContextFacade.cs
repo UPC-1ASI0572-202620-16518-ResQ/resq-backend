@@ -18,7 +18,14 @@ public interface IRiskDetectionContextFacade
         string variableType,
         decimal value,
         DateTimeOffset measuredAt);
+
+    /// <summary>
+    /// Device, variable and time of the latest evidence of a risk detection, or null when it does not exist.
+    /// </summary>
+    Task<RiskDetectionSource?> GetDetectionSourceAsync(Guid organizationId, Guid riskDetectionId);
 }
+
+public record RiskDetectionSource(Guid RiskDetectionId, Guid DeviceId, string VariableType, DateTimeOffset LastEvidenceAt);
 
 public record RiskEvaluationOutcome(
     IReadOnlyCollection<Guid> RiskDetectionIds,

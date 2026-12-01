@@ -21,6 +21,7 @@ public static class AlertContextDependencyInjection
 
         // Query Services
         services.AddScoped<IAlertQueryService, AlertQueryService>();
+        services.AddScoped<AlertOperationalStatusService>();
         services.AddScoped<IResponseExecutionQueryService, ResponseExecutionQueryService>();
 
         // ACL Facade

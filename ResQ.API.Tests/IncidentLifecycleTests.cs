@@ -2,6 +2,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using ResQ.API.Alert_Management.Application.Internal.OutboundServices;
+using ResQ.API.Alert_Management.Application.Internal.QueryServices;
+using ResQ.API.Alert_Management.Domain.Model.Queries;
+using ResQ.API.Alert_Management.Domain.Services;
+using ResQ.API.Monitoring.Domain.Model.Queries;
 using ResQ.API.Building_Management.Application.Internal.OutboundServices;
 using ResQ.API.Building_Management.Domain.Model.Commands;
 using ResQ.API.Building_Management.Domain.Model.ValueObjects;
@@ -136,6 +140,42 @@ public sealed class IncidentLifecycleTests
         Assert.Contains("detected again", error.Message);
     }
 
+    [MySqlFact]
+    public async Task AlertAndZoneRiskClearOnlyWhenTheSameVariableIsBackOnTheSafeSide()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        await RaiseCriticalIncident(provider, site);
+
+        Assert.Equal(("ACTIVE", "RISK_ACTIVE"), await AlertAndZoneStatus(provider, site));
+
+        // Another variable never clears a temperature risk
+        await MeasureVariable(provider, site.DeviceId, "HUMIDITY", 40m, "PERCENT");
+        Assert.Equal(("ACTIVE", "RISK_ACTIVE"), await AlertAndZoneStatus(provider, site));
+
+        await Measure(provider, site.DeviceId, 9m);
+        Assert.Equal(("CLEARED", "NORMAL"), await AlertAndZoneStatus(provider, site));
+
+        // History is preserved: the alert is still listed, only its derived status changed
+        await using var scope = provider.CreateAsyncScope();
+        var alerts = await scope.ServiceProvider.GetRequiredService<IAlertQueryService>()
+            .Handle(new GetAlertsQuery(OrganizationId, null, site.ZoneId, null, null, null));
+        Assert.NotEmpty(alerts);
+    }
+
+    private static async Task<(string Alert, string Zone)> AlertAndZoneStatus(ServiceProvider provider, Site site)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var alerts = (await scope.ServiceProvider.GetRequiredService<IAlertQueryService>()
+            .Handle(new GetAlertsQuery(OrganizationId, null, site.ZoneId, null, null, null))).ToList();
+        var statuses = await scope.ServiceProvider.GetRequiredService<AlertOperationalStatusService>()
+            .ResolveAsync(alerts, DateTimeOffset.UtcNow);
+        var zone = await scope.ServiceProvider.GetRequiredService<IMonitoringQueryService>()
+            .Handle(new GetZoneMonitoringStatusQuery(OrganizationId, site.ZoneId));
+        return (statuses.Values.Distinct().Single(), zone!.ConditionCode);
+    }
+
     [Fact]
     public void SafeVerificationExpires()
     {
@@ -189,7 +229,7 @@ public sealed class IncidentLifecycleTests
         var devices = scope.ServiceProvider.GetRequiredService<IDeviceCommandService>();
         var device = await devices.Handle(new RegisterDeviceCommand(OrganizationId, "ESP32_RESQ_01", "ESP32", null,
             new DeviceSpecifications("Espressif", "ESP32", null), new DeviceAssignment(building.Id, zone), null,
-            [new CapabilityDefinition("TEMPERATURE_C", ECapabilityKind.Measurement, "C")]));
+            [new CapabilityDefinition("TEMPERATURE_C", ECapabilityKind.Measurement, "C"), new CapabilityDefinition("HUMIDITY", ECapabilityKind.Measurement, "PERCENT")]));
         await devices.Handle(new ChangeDeviceAdministrativeStatusCommand(OrganizationId, device!.Id, EDeviceAdministrativeStatus.Active));
 
         await scope.ServiceProvider.GetRequiredService<IDetectionRuleCommandService>().Handle(new ConfigureDetectionRuleCommand(
@@ -206,11 +246,14 @@ public sealed class IncidentLifecycleTests
         return Assert.Single(incidents).Id.Value;
     }
 
-    private static async Task Measure(ServiceProvider provider, Guid deviceId, decimal celsius)
+    private static Task Measure(ServiceProvider provider, Guid deviceId, decimal celsius) =>
+        MeasureVariable(provider, deviceId, "TEMPERATURE_C", celsius, "C");
+
+    private static async Task MeasureVariable(ServiceProvider provider, Guid deviceId, string variable, decimal value, string unit)
     {
         await using var scope = provider.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<IMonitoringCommandService>().Handle(
-            new RecordMeasurementCommand(OrganizationId, deviceId, "TEMPERATURE_C", celsius, "C", NextTimestamp()));
+            new RecordMeasurementCommand(OrganizationId, deviceId, variable, value, unit, NextTimestamp()));
     }
 
     private static async Task Heartbeat(ServiceProvider provider, Guid deviceId)

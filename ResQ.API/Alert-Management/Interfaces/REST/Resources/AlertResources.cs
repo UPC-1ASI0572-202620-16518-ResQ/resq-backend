@@ -8,7 +8,8 @@ public record AlertResource(
     Guid OrganizationId,
     AlertContextResource Context,
     DateTimeOffset GeneratedAt,
-    IEnumerable<NotificationDeliveryResource> Deliveries);
+    IEnumerable<NotificationDeliveryResource> Deliveries,
+    string Status = "ACTIVE");
 
 /// <summary>
 /// Risk detection snapshot of an alert. Matches AlertContextResourceDto in the frontend.

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using ResQ.API.Alert_Management.Application.Internal.QueryServices;
 using ResQ.API.Alert_Management.Domain.Model.Queries;
 using ResQ.API.Alert_Management.Domain.Services;
 using ResQ.API.Alert_Management.Interfaces.REST.Resources;
@@ -22,6 +23,7 @@ namespace ResQ.API.Alert_Management.Interfaces.REST;
 public class AlertsController(
     IAlertCommandService alertCommandService,
     IAlertQueryService alertQueryService,
+    AlertOperationalStatusService alertStatusService,
     IResponseExecutionCommandService responseExecutionCommandService,
     IResponseExecutionQueryService responseExecutionQueryService) : ControllerBase
 {
@@ -55,9 +57,10 @@ Obtiene las alertas de la organización, de la más reciente a la más antigua.
         return await this.ExecuteAsync(async () =>
         {
             var query = new GetAlertsQuery(organizationId, buildingId, zoneId, riskTypeCode, from, to);
-            var alerts = await alertQueryService.Handle(query);
+            var alerts = (await alertQueryService.Handle(query)).ToList();
+            var statuses = await alertStatusService.ResolveAsync(alerts, DateTimeOffset.UtcNow);
 
-            return Ok(alerts.Select(AlertResourceFromEntityAssembler.ToResourceFromEntity));
+            return Ok(alerts.Select(alert => AlertResourceFromEntityAssembler.ToResourceFromEntity(alert, statuses[alert.Id])));
         });
     }
 
@@ -76,7 +79,8 @@ Obtiene las alertas de la organización, de la más reciente a la más antigua.
 
         if (alert is null) return NotFound(new { message = "Alert not found." });
 
-        return Ok(AlertResourceFromEntityAssembler.ToResourceFromEntity(alert));
+        var status = await alertStatusService.ResolveAsync(alert, DateTimeOffset.UtcNow);
+        return Ok(AlertResourceFromEntityAssembler.ToResourceFromEntity(alert, status));
     }
 
     [HttpPost]
