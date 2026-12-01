@@ -44,9 +44,21 @@ public class Incident
     private readonly List<IncidentSafetyVerification> _safetyVerifications = [];
     public IReadOnlyCollection<IncidentSafetyVerification> SafetyVerifications => _safetyVerifications.AsReadOnly();
 
-    public bool IsSafetyVerified => _safetyVerifications
+    /// <summary>
+    /// A successful safety verification is only valid for a short time: conditions can change again.
+    /// </summary>
+    public static readonly TimeSpan SafetyVerificationValidity = TimeSpan.FromMinutes(10);
+
+    public IncidentSafetyVerification? LatestSafetyVerification => _safetyVerifications
         .OrderByDescending(verification => verification.VerifiedAt)
-        .FirstOrDefault()?.Safe == true;
+        // On a timestamp tie the unsafe result wins
+        .ThenBy(verification => verification.Safe)
+        .FirstOrDefault();
+
+    public bool IsSafetyVerified => HasValidSafetyVerification(DateTimeOffset.UtcNow);
+
+    public bool HasValidSafetyVerification(DateTimeOffset now) =>
+        LatestSafetyVerification is { Safe: true } latest && now - latest.VerifiedAt <= SafetyVerificationValidity;
 
     protected Incident()
     {
@@ -130,7 +142,11 @@ public class Incident
         return action;
     }
 
-    public void ResolveIncident(string notes, int? resolvedByUserId = null)
+    /// <param name="lastRiskEvidenceAt">
+    /// Time of the latest evidence of the linked risk detection; a critical incident cannot be resolved
+    /// when the risk condition was observed again after the measurement that proved it safe.
+    /// </param>
+    public void ResolveIncident(string notes, int? resolvedByUserId = null, DateTimeOffset? lastRiskEvidenceAt = null)
     {
         if (Status != EIncidentStatus.Active && Status != EIncidentStatus.InProgress)
         {
@@ -144,7 +160,14 @@ public class Incident
             throw new InvalidOperationException("A critical incident must be assigned before it can be resolved.");
 
         if (Level == ERiskLevel.Critical && !IsSafetyVerified)
-            throw new InvalidOperationException("A critical incident requires a successful server safety verification before resolution.");
+            throw new InvalidOperationException(
+                "A critical incident requires a successful server safety verification from the last " +
+                $"{SafetyVerificationValidity.TotalMinutes:0} minutes before resolution.");
+
+        if (Level == ERiskLevel.Critical && lastRiskEvidenceAt.HasValue &&
+            lastRiskEvidenceAt.Value > (LatestSafetyVerification!.MeasuredAt ?? LatestSafetyVerification.VerifiedAt))
+            throw new InvalidOperationException(
+                "The risk condition was detected again after the safety verification. Verify safety again.");
 
         ResolutionNotes = notes.Trim();
         ResolvedAt = DateTimeOffset.UtcNow;

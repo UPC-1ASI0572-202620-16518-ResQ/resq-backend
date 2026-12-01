@@ -1,4 +1,6 @@
 ﻿using ResQ.API.Building_Management.Interfaces.ACL;
+using ResQ.API.Device_Management.Domain.Model.ValueObjects;
+using ResQ.API.Device_Management.Interfaces.ACL;
 using ResQ.API.Incident_Management.Domain.Model.Aggregates;
 using ResQ.API.Incident_Management.Domain.Model.Commands;
 using ResQ.API.Incident_Management.Domain.Model.ValueObjects;
@@ -19,6 +21,7 @@ public class IncidentCommandService(
     IRiskDetectionQueryService riskDetectionQueryService,
     IDetectionRuleQueryService detectionRuleQueryService,
     IMonitoringQueryService monitoringQueryService,
+    IDevicesContextFacade devicesContextFacade,
     IUnitOfWork unitOfWork)
     : IIncidentCommandService
 {
@@ -138,6 +141,15 @@ public class IncidentCommandService(
         if (sourceEvidence is null)
             return await RecordUnsafe(incident, command.UserId, "Risk detection has no source evidence.");
 
+        // The evidence device must still be registered, active and installed in the incident zone
+        var device = await devicesContextFacade.GetDeviceCatalogEntry(command.OrganizationId, sourceEvidence.DeviceId);
+        if (device is null)
+            return await RecordUnsafe(incident, command.UserId, "Source device is no longer registered.", sourceEvidence.DeviceId);
+        if (device.AdministrativeStatus != EDeviceAdministrativeStatus.Active)
+            return await RecordUnsafe(incident, command.UserId, "Source device is not active.", sourceEvidence.DeviceId);
+        if (device.ZoneId != incident.ZoneId.Value)
+            return await RecordUnsafe(incident, command.UserId, "Source device no longer belongs to the incident zone.", sourceEvidence.DeviceId);
+
         var availability = await monitoringQueryService.GetEffectiveDeviceAvailabilityAsync(
             command.OrganizationId, sourceEvidence.DeviceId);
         if (availability != EDeviceAvailability.Available)
@@ -151,6 +163,9 @@ public class IncidentCommandService(
 
         if (current is null)
             return await RecordUnsafe(incident, command.UserId, "No fresh current measurement exists for the linked rule.", sourceEvidence.DeviceId);
+
+        if (current.MeasuredAt < detection.LastEvidenceAt)
+            return await RecordUnsafe(incident, command.UserId, "The latest measurement is older than the risk evidence.", sourceEvidence.DeviceId);
 
         var safe = !rule.Condition.Matches(current.VariableType, current.MeasurementValue.Value);
         var snapshot = $"{rule.Condition.VariableType}|{rule.Condition.Operator}|{rule.Condition.Threshold}";
@@ -170,7 +185,11 @@ public class IncidentCommandService(
         var incident = await FindScoped(command.OrganizationId, command.IncidentId);
         if (incident.AssignedUserId != command.UserId)
             throw new InvalidOperationException("Only the assigned user can resolve this incident.");
-        incident.ResolveIncident(command.ResolutionNotes, command.UserId);
+        DateTimeOffset? lastRiskEvidenceAt = null;
+        if (incident.Level == ERiskLevel.Critical && incident.RiskDetectionId.HasValue)
+            lastRiskEvidenceAt = (await riskDetectionQueryService.Handle(new GetRiskDetectionEvidenceQuery(
+                command.OrganizationId, incident.RiskDetectionId.Value)))?.LastEvidenceAt;
+        incident.ResolveIncident(command.ResolutionNotes, command.UserId, lastRiskEvidenceAt);
         await unitOfWork.CompleteAsync();
         return incident;
     }

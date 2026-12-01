@@ -53,6 +53,7 @@ public static class ModelBuilderExtensions
             .IsRequired();
         builder.Entity<IncidentHumanAction>().Property(action => action.ActionCode).HasMaxLength(80).IsRequired();
         builder.Entity<IncidentHumanAction>().Property(action => action.Notes).HasMaxLength(1000);
+        builder.Entity<IncidentHumanAction>().Property(action => action.PerformedAt).HasPrecision(6);
         builder.Entity<IncidentHumanAction>().HasIndex(action => new { action.IncidentId, action.PerformedAt });
 
         builder.Entity<Incident>().HasMany(i => i.SafetyVerifications)
@@ -67,6 +68,8 @@ public static class ModelBuilderExtensions
             .IsRequired();
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.Reason).HasMaxLength(1000).IsRequired();
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.RuleSnapshot).HasMaxLength(2000);
+        builder.Entity<IncidentSafetyVerification>().Property(verification => verification.VerifiedAt).HasPrecision(6);
+        builder.Entity<IncidentSafetyVerification>().Property(verification => verification.MeasuredAt).HasPrecision(6);
         builder.Entity<IncidentSafetyVerification>().HasIndex(verification => new { verification.IncidentId, verification.VerifiedAt });
 
         return builder;

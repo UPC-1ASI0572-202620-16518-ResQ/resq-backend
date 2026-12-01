@@ -1,0 +1,248 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using ResQ.API.Alert_Management.Application.Internal.OutboundServices;
+using ResQ.API.Building_Management.Application.Internal.OutboundServices;
+using ResQ.API.Building_Management.Domain.Model.Commands;
+using ResQ.API.Building_Management.Domain.Model.ValueObjects;
+using ResQ.API.Building_Management.Domain.Services;
+using ResQ.API.Connectivity_Management.Application.Internal.OutboundServices;
+using ResQ.API.Connectivity_Management.Interfaces.ACL;
+using ResQ.API.Device_Management.Application.Internal.OutboundServices;
+using ResQ.API.Device_Management.Domain.Model.Commands;
+using ResQ.API.Device_Management.Domain.Model.ValueObjects;
+using ResQ.API.Device_Management.Domain.Services;
+using ResQ.API.Incident_Management.Application.Internal.OutboundServices;
+using ResQ.API.Incident_Management.Domain.Model.Aggregates;
+using ResQ.API.Incident_Management.Domain.Model.Commands;
+using ResQ.API.Incident_Management.Domain.Model.Queries;
+using ResQ.API.Incident_Management.Domain.Model.ValueObjects;
+using ResQ.API.Incident_Management.Domain.Services;
+using ResQ.API.Monitoring.Application.Internal.OutboundServices;
+using ResQ.API.Monitoring.Domain.Model.Commands;
+using ResQ.API.Monitoring.Domain.Services;
+using ResQ.API.Risk_Detection.Application.Internal.OutboundServices;
+using ResQ.API.Risk_Detection.Domain.Model.Commands;
+using ResQ.API.Risk_Detection.Domain.Model.ValueObjects;
+using ResQ.API.Risk_Detection.Domain.Services;
+using ResQ.API.Shared.Domain.Repositories;
+using ResQ.API.Shared.Infrastructure.Persistence.EFC.Configuration;
+using ResQ.API.Shared.Infrastructure.Persistence.EFC.Repositories;
+using Xunit;
+
+namespace ResQ.API.Tests;
+
+/// <summary>
+/// Runs the real bounded-context services against a disposable MySQL database:
+/// measurement → risk detection → critical incident → assume → act → verify → resolve → close.
+/// </summary>
+public sealed class IncidentLifecycleTests
+{
+    private static readonly Guid OrganizationId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private const int Volunteer = 7;
+
+    [MySqlFact]
+    public async Task CriticalIncidentCompletesItsLifecycleWithFreshSafeEvidence()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        var incidentId = await RaiseCriticalIncident(provider, site);
+
+        await Run(provider, s => s.Handle(new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, Volunteer)));
+        await Run(provider, s => s.Handle(new RecordIncidentHumanActionCommand(OrganizationId, incidentId, Volunteer, "ZONE_INSPECTED", "Inspección")));
+        await Run(provider, s => s.Handle(new RecordIncidentHumanActionCommand(OrganizationId, incidentId, Volunteer, "AREA_VENTILATED", null)));
+
+        // Still hot: the verification is persisted as unsafe and resolution is refused
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 27.5m);
+        var unsafeCheck = await Run(provider, s => s.Handle(new VerifyIncidentSafetyCommand(OrganizationId, incidentId, Volunteer)));
+        Assert.False(unsafeCheck.Safe);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Run(provider, s => s.Handle(new ResolveIncidentAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, "Controlado"))));
+
+        // Cooled down: fresh evidence on the safe side of the original rule.
+        // The MySQL provider reads timestamps back with whole seconds, so keep verifications a second apart.
+        await Task.Delay(TimeSpan.FromSeconds(1.1));
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 9m);
+        var safeCheck = await Run(provider, s => s.Handle(new VerifyIncidentSafetyCommand(OrganizationId, incidentId, Volunteer)));
+        Assert.True(safeCheck.Safe, safeCheck.Reason);
+        Assert.Equal("TEMPERATURE_C|GreaterThan|12", safeCheck.RuleSnapshot?.Split('.')[0]);
+
+        await Run(provider, s => s.Handle(new ResolveIncidentAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, "Zona controlada")));
+        await Run(provider, s => s.Handle(new ChangeIncidentStatusAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, EIncidentStatus.Closed)));
+
+        var incident = await Load(provider, incidentId);
+        Assert.Equal(EIncidentStatus.Closed, incident.Status);
+        Assert.Equal(2, incident.HumanActions.Count);
+        Assert.Equal(2, incident.SafetyVerifications.Count);
+    }
+
+    [MySqlFact]
+    public async Task VerificationIsUnsafeWithoutConnectivityOrWhenTheDeviceIsInactiveOrMoved()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        var incidentId = await RaiseCriticalIncident(provider, site);
+        await Run(provider, s => s.Handle(new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, Volunteer)));
+
+        // No heartbeat ever registered: connectivity unknown
+        await Measure(provider, site.DeviceId, 9m);
+        var noConnectivity = await Verify(provider, incidentId);
+        Assert.False(noConnectivity.Safe);
+        Assert.Contains("not currently available", noConnectivity.Reason);
+
+        // Device deactivated
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 9m);
+        await using (var scope = provider.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<IDeviceCommandService>().Handle(
+                new ChangeDeviceAdministrativeStatusCommand(OrganizationId, site.DeviceId, EDeviceAdministrativeStatus.Inactive));
+        Assert.Contains("not active", (await Verify(provider, incidentId)).Reason);
+
+        // Device moved to another zone and active again
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var devices = scope.ServiceProvider.GetRequiredService<IDeviceCommandService>();
+            await devices.Handle(new AssignDeviceToLocationCommand(OrganizationId, site.DeviceId, site.BuildingId, site.OtherZoneId));
+            await devices.Handle(new ChangeDeviceAdministrativeStatusCommand(OrganizationId, site.DeviceId, EDeviceAdministrativeStatus.Active));
+        }
+        Assert.Contains("no longer belongs", (await Verify(provider, incidentId)).Reason);
+
+        var incident = await Load(provider, incidentId);
+        Assert.All(incident.SafetyVerifications, verification => Assert.False(verification.Safe));
+        Assert.Equal(3, incident.SafetyVerifications.Count);
+    }
+
+    [MySqlFact]
+    public async Task ResolutionIsRefusedWhenTheRiskReappearsAfterVerification()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        var incidentId = await RaiseCriticalIncident(provider, site);
+        await Run(provider, s => s.Handle(new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, Volunteer)));
+
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 9m);
+        Assert.True((await Verify(provider, incidentId)).Safe);
+
+        await Measure(provider, site.DeviceId, 30m);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Run(provider, s => s.Handle(new ResolveIncidentAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, "x"))));
+        Assert.Contains("detected again", error.Message);
+    }
+
+    [Fact]
+    public void SafeVerificationExpires()
+    {
+        var incident = Incident.Create(OrganizationId, new ZoneId(Guid.NewGuid()), ERiskType.Fire, ERiskLevel.Critical, Guid.NewGuid());
+        incident.AssignCurrentUser(Volunteer);
+        var verification = incident.RecordSafetyVerification(Volunteer, true, "safe", null, null, 9m, DateTimeOffset.UtcNow, null);
+
+        Assert.True(incident.HasValidSafetyVerification(verification.VerifiedAt.AddMinutes(9)));
+        Assert.False(incident.HasValidSafetyVerification(verification.VerifiedAt + Incident.SafetyVerificationValidity + TimeSpan.FromSeconds(1)));
+    }
+
+    private sealed record Site(Guid BuildingId, Guid ZoneId, Guid OtherZoneId, Guid DeviceId);
+
+    private static ServiceProvider BuildServices(IsolatedMySql database)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RiskDetectionSettings:CorrelationWindowMinutes"] = "30",
+            ["RiskDetectionSettings:RaiseAlerts"] = "true",
+            ["ConnectivitySettings:HeartbeatTimeoutSeconds"] = "120",
+            ["ConnectivitySettings:RaiseDisconnectionAlerts"] = "false",
+            ["MonitoringSettings:MeasurementMaxAgeSeconds"] = "300"
+        }).Build();
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddLogging();
+        services.AddDbContext<AppDbContext>(options => options.UseMySQL(database.ConnectionString));
+        services.AddScoped<IUnitOfWork, UnitOfWork>();
+        services.AddDeviceManagementContextServices();
+        services.AddBuildingManagementContextServices();
+        services.AddIncidentManagementContextServices();
+        services.AddRiskDetectionContextServices();
+        services.AddAlertManagementContextServices();
+        services.AddConnectivityManagementContextServices();
+        services.AddMonitoringContextServices();
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task<Site> SeedSite(ServiceProvider provider)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var buildings = scope.ServiceProvider.GetRequiredService<IBuildingCommandService>();
+        var building = await buildings.Handle(new RegisterBuildingCommand(OrganizationId, "UPC-LAB", "Laboratorios", null,
+            new BuildingAddress("Av. Prolongación Primavera 2390", "Santiago de Surco", "Lima", "PE")));
+        building = await buildings.Handle(new AddZoneToBuildingCommand(OrganizationId, building.Id, "LAB2", "laboratorio2", null, null));
+        building = await buildings.Handle(new AddZoneToBuildingCommand(OrganizationId, building.Id, "LAB3", "laboratorio3", null, null));
+        var zone = building.Zones.Single(z => z.Name == "laboratorio2").Id;
+        var other = building.Zones.Single(z => z.Name == "laboratorio3").Id;
+
+        var devices = scope.ServiceProvider.GetRequiredService<IDeviceCommandService>();
+        var device = await devices.Handle(new RegisterDeviceCommand(OrganizationId, "ESP32_RESQ_01", "ESP32", null,
+            new DeviceSpecifications("Espressif", "ESP32", null), new DeviceAssignment(building.Id, zone), null,
+            [new CapabilityDefinition("TEMPERATURE_C", ECapabilityKind.Measurement, "C")]));
+        await devices.Handle(new ChangeDeviceAdministrativeStatusCommand(OrganizationId, device!.Id, EDeviceAdministrativeStatus.Active));
+
+        await scope.ServiceProvider.GetRequiredService<IDetectionRuleCommandService>().Handle(new ConfigureDetectionRuleCommand(
+            OrganizationId, "FIRE", "Critical", "TEMPERATURE_C", EComparisonOperator.GreaterThan, 12m, zone));
+        return new Site(building.Id, zone, other, device.Id);
+    }
+
+    private static async Task<Guid> RaiseCriticalIncident(ServiceProvider provider, Site site)
+    {
+        await Measure(provider, site.DeviceId, 27.5m);
+        await using var scope = provider.CreateAsyncScope();
+        var incidents = await scope.ServiceProvider.GetRequiredService<IIncidentQueryService>()
+            .Handle(new GetHistoricalIncidentsQuery(OrganizationId, site.ZoneId, null, null, null));
+        return Assert.Single(incidents).Id.Value;
+    }
+
+    private static async Task Measure(ServiceProvider provider, Guid deviceId, decimal celsius)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IMonitoringCommandService>().Handle(
+            new RecordMeasurementCommand(OrganizationId, deviceId, "TEMPERATURE_C", celsius, "C", NextTimestamp()));
+    }
+
+    private static async Task Heartbeat(ServiceProvider provider, Guid deviceId)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IConnectivityContextFacade>()
+            .RegisterDeviceHeartbeatAsync(OrganizationId, deviceId, NextTimestamp(), -60);
+    }
+
+    // Strictly increasing whole seconds, so ordering survives second-precision columns
+    private static DateTimeOffset _clock = DateTimeOffset.UtcNow.AddMinutes(-2);
+    private static DateTimeOffset NextTimestamp()
+    {
+        var next = DateTimeOffset.UtcNow.AddSeconds(-60);
+        next = new DateTimeOffset(next.Ticks - next.Ticks % TimeSpan.TicksPerSecond, TimeSpan.Zero);
+        _clock = next > _clock ? next : _clock.AddSeconds(1);
+        return _clock;
+    }
+
+    private static async Task<T> Run<T>(ServiceProvider provider, Func<IIncidentCommandService, Task<T>> action)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        return await action(scope.ServiceProvider.GetRequiredService<IIncidentCommandService>());
+    }
+
+    private static Task<IncidentSafetyVerification> Verify(ServiceProvider provider, Guid incidentId) =>
+        Run(provider, s => s.Handle(new VerifyIncidentSafetyCommand(OrganizationId, incidentId, Volunteer)));
+
+    private static async Task<Incident> Load(ServiceProvider provider, Guid incidentId)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        return (await scope.ServiceProvider.GetRequiredService<IIncidentQueryService>()
+            .Handle(new GetIncidentByIdQuery(OrganizationId, incidentId)))!;
+    }
+}

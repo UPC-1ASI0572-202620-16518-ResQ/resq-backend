@@ -137,5 +137,5 @@ public sealed class IncidentPersistenceTests
     }
 
     internal static IncidentCommandService CreateService(AppDbContext context) => new(
-        new IncidentRepository(context), null!, null!, null!, null!, new UnitOfWork(context));
+        new IncidentRepository(context), null!, null!, null!, null!, null!, new UnitOfWork(context));
 }
