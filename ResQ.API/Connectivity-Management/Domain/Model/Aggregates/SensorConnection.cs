@@ -82,7 +82,6 @@ public class SensorConnection
             OrganizationId = organizationId,
             SensorId = sensorId,
             Status = EConnectionStatus.Online,
-            LastHeartbeat = timestamp,
             StatusChangedAt = timestamp
         };
 
@@ -99,11 +98,15 @@ public class SensorConnection
         if (timestamp == default)
             throw new ArgumentException("Heartbeat timestamp is required.");
 
+        // A heartbeat that is not newer than the last one (a replayed or late publication)
+        // proves nothing about the current connection, so it is ignored.
+        if (LastHeartbeat != default && timestamp <= LastHeartbeat) return;
+
         var previousStatus = Status;
 
         _heartbeats.Add(new HeartbeatRecord(timestamp, signalStrength));
 
-        if (timestamp > LastHeartbeat) LastHeartbeat = timestamp;
+        LastHeartbeat = timestamp;
         SignalStrength = signalStrength;
 
         if (Status != EConnectionStatus.Online)

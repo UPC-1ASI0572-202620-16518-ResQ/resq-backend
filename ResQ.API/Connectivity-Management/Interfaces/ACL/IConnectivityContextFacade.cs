@@ -15,4 +15,10 @@ public interface IConnectivityContextFacade
     /// Forces a sensor to OFFLINE. Returns false when the sensor never sent a heartbeat.
     /// </summary>
     Task<bool> MarkSensorOfflineAsync(Guid organizationId, Guid sensorId);
+
+    /// <summary>
+    /// Registers a heartbeat observed through an authentic device publication (e.g. a new ThingSpeak entry),
+    /// using the publication timestamp and the signal strength the device reported.
+    /// </summary>
+    Task RegisterDeviceHeartbeatAsync(Guid organizationId, Guid sensorId, DateTimeOffset publishedAt, int? signalStrengthDbm);
 }

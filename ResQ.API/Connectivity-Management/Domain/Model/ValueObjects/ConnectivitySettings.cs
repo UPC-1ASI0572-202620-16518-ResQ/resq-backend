@@ -10,7 +10,7 @@ public class ConnectivitySettings
     /// <summary>
     /// Seconds without heartbeats after which an ONLINE sensor is considered TIMEOUT.
     /// </summary>
-    public int HeartbeatTimeoutSeconds { get; set; } = 60;
+    public int HeartbeatTimeoutSeconds { get; set; } = 120;
 
     /// <summary>
     /// Interval, in seconds, between background evaluations of sensor timeouts.

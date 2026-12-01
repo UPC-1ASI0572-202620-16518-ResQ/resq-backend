@@ -29,4 +29,11 @@ public class ConnectivityContextFacade(
         var connection = await connectivityCommandService.Handle(new MarkSensorOfflineCommand(organizationId, sensorId));
         return connection is not null;
     }
+
+    public async Task RegisterDeviceHeartbeatAsync(
+        Guid organizationId, Guid sensorId, DateTimeOffset publishedAt, int? signalStrengthDbm)
+    {
+        await connectivityCommandService.Handle(
+            new RegisterHeartbeatCommand(organizationId, sensorId, publishedAt, signalStrengthDbm));
+    }
 }

@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using ResQ.API.Connectivity_Management.Domain.Model.ValueObjects;
+using ResQ.API.Connectivity_Management.Interfaces.ACL;
 using ResQ.API.Monitoring.Domain.Model.Aggregates;
 using ResQ.API.Monitoring.Domain.Model.Commands;
 using ResQ.API.Monitoring.Domain.Services;
@@ -14,6 +16,7 @@ namespace ResQ.API.Monitoring.Infrastructure.ThingSpeak;
 public sealed class ThingSpeakImportWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<ThingSpeakOptions> options,
+    IOptions<ConnectivitySettings> connectivitySettings,
     ILogger<ThingSpeakImportWorker> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -35,6 +38,7 @@ public sealed class ThingSpeakImportWorker(
         // Duplicates on restart are checked against persisted Monitoring measurements.
         var initialized = settings.ImportHistorical;
         long baselineEntryId = 0;
+        long lastHeartbeatEntryId = 0;
         var period = TimeSpan.FromSeconds(Math.Clamp(settings.PollIntervalSeconds, 20, 3600));
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -49,6 +53,7 @@ public sealed class ThingSpeakImportWorker(
                 {
                     initialized = true;
                     baselineEntryId = rows.Count == 0 ? 0 : rows.Max(entry => entry.EntryId);
+                    lastHeartbeatEntryId = baselineEntryId;
                     logger.LogInformation(
                         "ThingSpeak baseline established. Existing {Count} feed entries were not imported.", rows.Count);
                 }
@@ -56,9 +61,27 @@ public sealed class ThingSpeakImportWorker(
                 {
                     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                     var monitoring = scope.ServiceProvider.GetRequiredService<IMonitoringCommandService>();
+                    var connectivity = scope.ServiceProvider.GetRequiredService<IConnectivityContextFacade>();
                     foreach (var row in rows)
                     {
                         if (row.EntryId <= baselineEntryId) continue;
+
+                        // Connectivity comes only from new, recent publications of the device, registered
+                        // before its measurements so Monitoring sees the device as available.
+                        if (ThingSpeakHeartbeatPolicy.IsFreshPublication(
+                                row, lastHeartbeatEntryId, DateTimeOffset.UtcNow, connectivitySettings.Value.HeartbeatTimeout))
+                        {
+                            try
+                            {
+                                await connectivity.RegisterDeviceHeartbeatAsync(settings.OrganizationId, settings.DeviceId,
+                                    row.CreatedAt, ThingSpeakHeartbeatPolicy.ReadRssi(row));
+                                lastHeartbeatEntryId = row.EntryId;
+                            }
+                            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                            {
+                                logger.LogWarning(error, "ThingSpeak heartbeat failed for entry {EntryId}.", row.EntryId);
+                            }
+                        }
                         foreach (var measurement in ThingSpeakMeasurementMapper.Map(row))
                         {
                             // Avoid duplicates after service restarts. Single-worker deployment expected.
