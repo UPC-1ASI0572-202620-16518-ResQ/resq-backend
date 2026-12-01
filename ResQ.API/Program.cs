@@ -19,6 +19,10 @@ using ResQ.API.Subscriptions.Application.Internal.OutboundServices;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Controlled JSON errors for exceptions that escape the controllers
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+
 // Add CORS Policy
 builder.Services.AddCors(options =>
 {
@@ -82,6 +86,9 @@ var app = builder.Build();
 
 // Verify if the database exists and create it if it doesn't
 app.UseDatabaseCreationAssurance();
+
+// Must run before CORS so error responses still carry the CORS headers
+app.UseExceptionHandler();
 
 // Apply CORS Policy
 app.UseCors("AllowAllPolicy");
