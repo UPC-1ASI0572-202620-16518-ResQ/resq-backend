@@ -15,6 +15,7 @@ public interface IIncidentCommandService
 
     Task<Incident?> Handle(AssignIncidentToCurrentUserCommand command);
 
+    Task<Incident?> Handle(ReleaseIncidentCommand command);
     Task<IncidentHumanAction> Handle(RecordIncidentHumanActionCommand command);
 
     Task<IncidentSafetyVerification> Handle(VerifyIncidentSafetyCommand command);

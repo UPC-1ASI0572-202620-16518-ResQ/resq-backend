@@ -51,9 +51,8 @@ public class IncidentCommandService(
 
     public async Task<Incident?> Handle(AssignIncidentCommand command)
     {
-        var incident = await incidentRepository.FindByIncidentIdAsync(command.IncidentId);
-
-        if (incident == null) throw new KeyNotFoundException("Incident not found.");
+        // Legacy endpoint: always scoped to the caller's organization
+        var incident = await FindScoped(command.OrganizationId, command.IncidentId);
 
         var attendantId = new AttendantId(command.AttendantId);
 
@@ -99,6 +98,14 @@ public class IncidentCommandService(
     {
         var incident = await FindScoped(command.OrganizationId, command.IncidentId);
         incident.AssignCurrentUser(command.UserId);
+        await unitOfWork.CompleteAsync();
+        return incident;
+    }
+
+    public async Task<Incident?> Handle(ReleaseIncidentCommand command)
+    {
+        var incident = await FindScoped(command.OrganizationId, command.IncidentId);
+        incident.Release(command.UserId, command.Reason);
         await unitOfWork.CompleteAsync();
         return incident;
     }

@@ -258,12 +258,13 @@ Retorna el incidente actualizado con su nuevo estado y responsable asignado.",
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Invalid attendant id")]
     [SwaggerResponse(StatusCodes.Status404NotFound, "Incident not found")]
     [SwaggerResponse(StatusCodes.Status409Conflict, "The incident is not active")]
+    [Obsolete("Use PUT /api/v1/incidents/{id}/assign/me, which records the authenticated user.")]
     public async Task<IActionResult> AssignIncident(Guid id, [FromBody] AssignIncidentResource resource)
     {
-        if (!TryGetOperationalContext(out _, out _)) return Forbid();
+        if (!TryGetOperationalContext(out var organizationId, out _)) return Forbid();
         return await ExecuteAsync(async () =>
         {
-            var command = AssignIncidentCommandFromResourceAssembler.ToCommandFromResource(id, resource);
+            var command = AssignIncidentCommandFromResourceAssembler.ToCommandFromResource(organizationId, id, resource);
             var incident = await incidentCommandService.Handle(command);
 
             if (incident == null)
@@ -337,6 +338,20 @@ Retorna el incidente actualizado con estado Resolved.",
         {
             var incident = await incidentCommandService.Handle(
                 new AssignIncidentToCurrentUserCommand(organizationId, id, user.Id));
+            return Ok(IncidentResourceFromEntityAssembler.ToResourceFromEntity(incident!));
+        });
+    }
+
+    [HttpPut("{id:guid}/release")]
+    [SwaggerOperation(Summary = "Release an incident you assumed",
+        Description = "Devuelve un incidente InProgress a Active para que otro voluntario lo asuma. Solo el usuario asignado puede liberarlo; queda registrado como acción INCIDENT_RELEASED.")]
+    public async Task<IActionResult> Release(Guid id, [FromBody] ReleaseIncidentResource? resource)
+    {
+        if (!TryGetOperationalContext(out var organizationId, out var user)) return Forbid();
+        return await ExecuteAsync(async () =>
+        {
+            var incident = await incidentCommandService.Handle(
+                new ReleaseIncidentCommand(organizationId, id, user.Id, resource?.Reason));
             return Ok(IncidentResourceFromEntityAssembler.ToResourceFromEntity(incident!));
         });
     }
@@ -418,3 +433,5 @@ Retorna el incidente actualizado con estado Resolved.",
 }
 
 public record RecordHumanActionResource(string ActionCode, string? Notes);
+
+public record ReleaseIncidentResource(string? Reason);

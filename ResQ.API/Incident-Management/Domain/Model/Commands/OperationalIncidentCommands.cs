@@ -7,6 +7,8 @@ public record AssignIncidentToCurrentUserCommand(Guid OrganizationId, Guid Incid
 public record RecordIncidentHumanActionCommand(
     Guid OrganizationId, Guid IncidentId, int UserId, string ActionCode, string? Notes);
 
+public record ReleaseIncidentCommand(Guid OrganizationId, Guid IncidentId, int UserId, string? Reason);
+
 public record VerifyIncidentSafetyCommand(Guid OrganizationId, Guid IncidentId, int UserId);
 
 public record ResolveIncidentAsCurrentUserCommand(

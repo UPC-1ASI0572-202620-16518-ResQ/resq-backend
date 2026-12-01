@@ -71,12 +71,57 @@ public sealed class IncidentPersistenceTests
         Assert.Empty(incident!.HumanActions);
     }
 
-    private static Guid SeedAssignedIncident(IsolatedMySql database)
+    [MySqlFact]
+    public async Task LegacyAssignCannotReachAnotherOrganization()
+    {
+        using var database = new IsolatedMySql();
+        var incidentId = SeedAssignedIncident(database, assign: false);
+
+        await using (var context = database.CreateContext())
+        {
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => CreateService(context)
+                .Handle(new AssignIncidentCommand(Guid.NewGuid(), incidentId, Guid.NewGuid())));
+        }
+
+        await using var reload = database.CreateContext();
+        var incident = await new IncidentRepository(reload).FindByIncidentIdAsync(OrganizationId, incidentId);
+        Assert.Equal(EIncidentStatus.Active, incident!.Status);
+        Assert.Null(incident.AssignedTo);
+    }
+
+    [MySqlFact]
+    public async Task ReleasedIncidentCanBeAssumedByAnotherVolunteerAndKeepsTrace()
+    {
+        using var database = new IsolatedMySql();
+        var incidentId = SeedAssignedIncident(database);
+
+        await using (var context = database.CreateContext())
+        {
+            var service = CreateService(context);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.Handle(new ReleaseIncidentCommand(OrganizationId, incidentId, AssignedUserId + 1, null)));
+            await service.Handle(new ReleaseIncidentCommand(OrganizationId, incidentId, AssignedUserId, "Turno terminado"));
+        }
+
+        await using (var context = database.CreateContext())
+            await CreateService(context).Handle(
+                new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, AssignedUserId + 1));
+
+        await using var reload = database.CreateContext();
+        var incident = await new IncidentRepository(reload).FindByIncidentIdAsync(OrganizationId, incidentId);
+        Assert.Equal(EIncidentStatus.InProgress, incident!.Status);
+        Assert.Equal(AssignedUserId + 1, incident.AssignedUserId);
+        var release = Assert.Single(incident.HumanActions);
+        Assert.Equal("INCIDENT_RELEASED", release.ActionCode);
+        Assert.Equal(AssignedUserId, release.UserId);
+    }
+
+    private static Guid SeedAssignedIncident(IsolatedMySql database, bool assign = true)
     {
         using var context = database.CreateContext();
         var incident = Incident.Create(OrganizationId, new ZoneId(Guid.NewGuid()), ERiskType.Fire, ERiskLevel.Critical,
             Guid.NewGuid());
-        incident.AssignCurrentUser(AssignedUserId);
+        if (assign) incident.AssignCurrentUser(AssignedUserId);
         context.Add(incident);
         context.SaveChanges();
         return incident.Id.Value;

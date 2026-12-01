@@ -111,6 +111,25 @@ public class Incident
         Status = EIncidentStatus.InProgress;
     }
 
+    /// <summary>
+    /// Returns an in-progress incident to the queue so another responder can assume it.
+    /// The release is recorded as a human action to keep the trace.
+    /// </summary>
+    public IncidentHumanAction Release(int userId, string? reason)
+    {
+        if (Status != EIncidentStatus.InProgress)
+            throw new InvalidOperationException("Only an incident in progress can be released.");
+        if (AssignedUserId != userId)
+            throw new InvalidOperationException("Only the assigned user can release this incident.");
+
+        var action = AddHumanAction(userId, "INCIDENT_RELEASED", reason);
+        AssignedUserId = null;
+        AssignedAt = null;
+        AssignedTo = null;
+        Status = EIncidentStatus.Active;
+        return action;
+    }
+
     public void ResolveIncident(string notes, int? resolvedByUserId = null)
     {
         if (Status != EIncidentStatus.Active && Status != EIncidentStatus.InProgress)
