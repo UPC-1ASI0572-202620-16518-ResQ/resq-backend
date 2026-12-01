@@ -26,8 +26,9 @@ public sealed class IncidentPersistenceTests
         await using var reload = database.CreateContext();
         var incident = await new IncidentRepository(reload).FindByIncidentIdAsync(OrganizationId, incidentId);
         Assert.NotNull(incident);
-        Assert.Equal(["ZONE_INSPECTED", "AREA_ISOLATED"],
-            incident!.HumanActions.OrderBy(action => action.PerformedAt).Select(action => action.ActionCode));
+        // performed_at may be stored with second precision, so both actions can share a timestamp
+        Assert.Equal(["AREA_ISOLATED", "ZONE_INSPECTED"],
+            incident!.HumanActions.Select(action => action.ActionCode).Order());
         Assert.Equal(EIncidentStatus.InProgress, incident.Status);
     }
 
