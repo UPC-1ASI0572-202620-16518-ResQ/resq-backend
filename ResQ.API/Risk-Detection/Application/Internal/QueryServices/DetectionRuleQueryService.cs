@@ -21,4 +21,10 @@ public class DetectionRuleQueryService(IDetectionRuleRepository detectionRuleRep
 
         return await detectionRuleRepository.FindAllAsync(query.OrganizationId, query.Status, variableType);
     }
+
+    public async Task<IEnumerable<DetectionRule>> Handle(GetEffectiveDetectionRulesQuery query)
+    {
+        return await detectionRuleRepository.FindActiveByVariableTypeAsync(
+            query.OrganizationId, RiskCodes.NormalizeVariableType(query.VariableType), query.ZoneId);
+    }
 }

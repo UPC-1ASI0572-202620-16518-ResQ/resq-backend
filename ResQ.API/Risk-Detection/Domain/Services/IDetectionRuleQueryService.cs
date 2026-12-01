@@ -8,4 +8,6 @@ public interface IDetectionRuleQueryService
     Task<DetectionRule?> Handle(GetDetectionRuleByIdQuery query);
 
     Task<IEnumerable<DetectionRule>> Handle(GetDetectionRulesQuery query);
+
+    Task<IEnumerable<DetectionRule>> Handle(GetEffectiveDetectionRulesQuery query);
 }
