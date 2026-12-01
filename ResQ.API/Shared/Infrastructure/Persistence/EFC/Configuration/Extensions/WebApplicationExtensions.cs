@@ -330,11 +330,19 @@ CREATE TABLE IF NOT EXISTS `incident_safety_verifications` (
     `measured_value` decimal(18,4) NULL,
     `measured_at` datetime(6) NULL,
     `rule_snapshot` varchar(2000) NULL,
+    `linked_rule_id` char(36) NULL,
+    `linked_rule_superseded` tinyint(1) NOT NULL DEFAULT 0,
+    `evaluated_rule_ids` varchar(1000) NULL,
     `verified_at` datetime(6) NOT NULL,
     PRIMARY KEY (`id`),
     KEY `ix_incident_safety_verifications_incident_verified` (`incident_id`, `verified_at`),
     CONSTRAINT `fk_incident_safety_verifications_incident_id` FOREIGN KEY (`incident_id`) REFERENCES `incidents` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+        // Additive audit columns for verifications evaluated against a rule that superseded the linked one
+        EnsureColumnExists(context, "incident_safety_verifications", "linked_rule_id", "char(36) NULL");
+        EnsureColumnExists(context, "incident_safety_verifications", "linked_rule_superseded", "tinyint(1) NOT NULL DEFAULT 0");
+        EnsureColumnExists(context, "incident_safety_verifications", "evaluated_rule_ids", "varchar(1000) NULL");
 
         EnsureTableExists(context, "floor_plan_layouts", @"
 CREATE TABLE IF NOT EXISTS `floor_plan_layouts` (

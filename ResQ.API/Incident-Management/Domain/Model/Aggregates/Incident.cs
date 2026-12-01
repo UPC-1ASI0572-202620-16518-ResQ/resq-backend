@@ -194,14 +194,18 @@ public class Incident
         Guid? measurementId,
         decimal? measuredValue,
         DateTimeOffset? measuredAt,
-        string? ruleSnapshot)
+        string? ruleSnapshot,
+        Guid? linkedRuleId = null,
+        bool linkedRuleSuperseded = false,
+        IEnumerable<Guid>? evaluatedRuleIds = null)
     {
         EnsureNotClosed();
         if (AssignedUserId != userId)
             throw new InvalidOperationException("Only the assigned user can verify the incident.");
 
         var verification = IncidentSafetyVerification.Create(
-            Id.Value, userId, safe, reason, deviceId, measurementId, measuredValue, measuredAt, ruleSnapshot);
+            Id.Value, userId, safe, reason, deviceId, measurementId, measuredValue, measuredAt, ruleSnapshot,
+            linkedRuleId, linkedRuleSuperseded, evaluatedRuleIds);
         _safetyVerifications.Add(verification);
         return verification;
     }

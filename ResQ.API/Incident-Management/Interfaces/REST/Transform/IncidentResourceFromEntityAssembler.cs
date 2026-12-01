@@ -32,6 +32,8 @@ public static class IncidentResourceFromEntityAssembler
                 new IncidentSafetyVerificationResource(
                     verification.Id, verification.VerifiedByUserId, verification.Safe, verification.Reason,
                     verification.DeviceId, verification.MeasurementId, verification.MeasuredValue,
-                    verification.MeasuredAt, verification.RuleSnapshot, verification.VerifiedAt)));
+                    verification.MeasuredAt, verification.RuleSnapshot, verification.VerifiedAt,
+                    verification.LinkedRuleId, verification.LinkedRuleSuperseded,
+                    IncidentSafetyVerificationResourceIds.Parse(verification.EvaluatedRuleIds))));
     }
 }

@@ -24,6 +24,15 @@ public record IncidentResource(
 
 public record IncidentHumanActionResource(Guid Id, int UserId, string ActionCode, string? Notes, DateTimeOffset PerformedAt);
 
+public static class IncidentSafetyVerificationResourceIds
+{
+    public static IEnumerable<Guid> Parse(string? ids) =>
+        string.IsNullOrWhiteSpace(ids)
+            ? []
+            : ids.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(Guid.Parse).ToList();
+}
+
 public record IncidentSafetyVerificationResource(
     Guid Id, int VerifiedByUserId, bool Safe, string Reason, Guid? DeviceId, Guid? MeasurementId,
-    decimal? MeasuredValue, DateTimeOffset? MeasuredAt, string? RuleSnapshot, DateTimeOffset VerifiedAt);
+    decimal? MeasuredValue, DateTimeOffset? MeasuredAt, string? RuleSnapshot, DateTimeOffset VerifiedAt,
+    Guid? LinkedRuleId, bool LinkedRuleSuperseded, IEnumerable<Guid> EvaluatedRuleIds);

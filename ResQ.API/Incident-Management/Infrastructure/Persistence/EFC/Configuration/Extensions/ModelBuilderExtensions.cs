@@ -68,6 +68,7 @@ public static class ModelBuilderExtensions
             .IsRequired();
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.Reason).HasMaxLength(1000).IsRequired();
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.RuleSnapshot).HasMaxLength(2000);
+        builder.Entity<IncidentSafetyVerification>().Property(verification => verification.EvaluatedRuleIds).HasMaxLength(1000);
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.VerifiedAt).HasPrecision(6);
         builder.Entity<IncidentSafetyVerification>().Property(verification => verification.MeasuredAt).HasPrecision(6);
         builder.Entity<IncidentSafetyVerification>().HasIndex(verification => new { verification.IncidentId, verification.VerifiedAt });
