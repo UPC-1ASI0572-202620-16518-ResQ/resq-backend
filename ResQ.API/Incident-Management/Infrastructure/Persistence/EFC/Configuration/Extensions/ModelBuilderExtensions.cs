@@ -44,6 +44,8 @@ public static class ModelBuilderExtensions
             .WithOne().HasForeignKey(action => action.IncidentId).OnDelete(DeleteBehavior.Cascade);
         builder.Entity<IncidentHumanAction>().ToTable("IncidentHumanActions");
         builder.Entity<IncidentHumanAction>().HasKey(action => action.Id);
+        // The domain assigns the id (Guid.NewGuid); a generated key would make EF track new actions as Modified.
+        builder.Entity<IncidentHumanAction>().Property(action => action.Id).ValueGeneratedNever();
         builder.Entity<IncidentHumanAction>()
             .Property(action => action.IncidentId)
             .HasColumnName("incident_id")
@@ -57,6 +59,7 @@ public static class ModelBuilderExtensions
             .WithOne().HasForeignKey(verification => verification.IncidentId).OnDelete(DeleteBehavior.Cascade);
         builder.Entity<IncidentSafetyVerification>().ToTable("IncidentSafetyVerifications");
         builder.Entity<IncidentSafetyVerification>().HasKey(verification => verification.Id);
+        builder.Entity<IncidentSafetyVerification>().Property(verification => verification.Id).ValueGeneratedNever();
         builder.Entity<IncidentSafetyVerification>()
             .Property(verification => verification.IncidentId)
             .HasColumnName("incident_id")

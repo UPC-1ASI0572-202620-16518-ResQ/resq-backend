@@ -59,7 +59,6 @@ public class IncidentCommandService(
 
         incident.AssignAttendant(attendantId);
 
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
 
         return incident;
@@ -76,7 +75,6 @@ public class IncidentCommandService(
 
         incident.ChangeStatus(command.Status);
 
-        incidentRepository.Update(incident);
 
         await unitOfWork.CompleteAsync();
 
@@ -92,7 +90,6 @@ public class IncidentCommandService(
 
         incident.ResolveIncident(command.ResolutionNotes);
 
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
 
         return incident;
@@ -102,7 +99,6 @@ public class IncidentCommandService(
     {
         var incident = await FindScoped(command.OrganizationId, command.IncidentId);
         incident.AssignCurrentUser(command.UserId);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return incident;
     }
@@ -111,7 +107,6 @@ public class IncidentCommandService(
     {
         var incident = await FindScoped(command.OrganizationId, command.IncidentId);
         var action = incident.AddHumanAction(command.UserId, command.ActionCode, command.Notes);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return action;
     }
@@ -159,7 +154,6 @@ public class IncidentCommandService(
         var verification = incident.RecordSafetyVerification(
             command.UserId, safe, reason, current.DeviceId, current.Id,
             current.MeasurementValue.Value, current.MeasuredAt, snapshot);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return verification;
     }
@@ -170,7 +164,6 @@ public class IncidentCommandService(
         if (incident.AssignedUserId != command.UserId)
             throw new InvalidOperationException("Only the assigned user can resolve this incident.");
         incident.ResolveIncident(command.ResolutionNotes, command.UserId);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return incident;
     }
@@ -181,7 +174,6 @@ public class IncidentCommandService(
         if (command.Status == EIncidentStatus.Closed && incident.AssignedUserId != command.UserId)
             throw new InvalidOperationException("Only the assigned user can close this incident.");
         incident.ChangeStatus(command.Status, command.UserId);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return incident;
     }
@@ -197,7 +189,6 @@ public class IncidentCommandService(
     {
         var verification = incident.RecordSafetyVerification(
             userId, false, reason, deviceId, null, null, null, null);
-        incidentRepository.Update(incident);
         await unitOfWork.CompleteAsync();
         return verification;
     }
