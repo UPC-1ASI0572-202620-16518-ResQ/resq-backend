@@ -10,6 +10,7 @@ using ResQ.API.Shared.Domain.Repositories;
 using ResQ.API.Monitoring.Domain.Model.Queries;
 using ResQ.API.Monitoring.Domain.Model.ValueObjects;
 using ResQ.API.Monitoring.Domain.Services;
+using ResQ.API.Risk_Detection.Domain.Model.Aggregates;
 using ResQ.API.Risk_Detection.Domain.Model.Queries;
 using ResQ.API.Risk_Detection.Domain.Services;
 
@@ -144,16 +145,40 @@ public class IncidentCommandService(
         // The evidence device must still be registered, active and installed in the incident zone
         var device = await devicesContextFacade.GetDeviceCatalogEntry(command.OrganizationId, sourceEvidence.DeviceId);
         if (device is null)
-            return await RecordUnsafe(incident, command.UserId, "Source device is no longer registered.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "Source device is no longer registered.", sourceEvidence.DeviceId, rule.Id);
         if (device.AdministrativeStatus != EDeviceAdministrativeStatus.Active)
-            return await RecordUnsafe(incident, command.UserId, "Source device is not active.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "Source device is not active.", sourceEvidence.DeviceId, rule.Id);
         if (device.ZoneId != incident.ZoneId.Value)
-            return await RecordUnsafe(incident, command.UserId, "Source device no longer belongs to the incident zone.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "Source device no longer belongs to the incident zone.", sourceEvidence.DeviceId, rule.Id);
 
         var availability = await monitoringQueryService.GetEffectiveDeviceAvailabilityAsync(
             command.OrganizationId, sourceEvidence.DeviceId);
         if (availability != EDeviceAvailability.Available)
-            return await RecordUnsafe(incident, command.UserId, "Source device is not currently available.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "Source device is not currently available.", sourceEvidence.DeviceId, rule.Id);
+
+        // The original detection evidence and its rule are never modified. When the linked rule has been
+        // superseded (zone profile edited, rule deactivated), the zone is judged by the rules that govern it now:
+        // the active rules for the same variable and risk type in the incident zone. Any match keeps it unsafe.
+        var linkedRuleSuperseded = !rule.IsActive();
+        List<DetectionRule> evaluatedRules;
+        if (linkedRuleSuperseded)
+        {
+            evaluatedRules = (await detectionRuleQueryService.Handle(new GetEffectiveDetectionRulesQuery(
+                    command.OrganizationId, incident.ZoneId.Value, rule.Condition.VariableType)))
+                .Where(candidate => string.Equals(candidate.RiskTypeCode, rule.RiskTypeCode, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(candidate => candidate.ConfiguredAt)
+                .ToList();
+            if (evaluatedRules.Count == 0)
+                return await RecordUnsafe(incident, command.UserId,
+                    "The linked risk rule is no longer active and no active rule for the same variable and risk type replaces it in the incident zone.",
+                    sourceEvidence.DeviceId, rule.Id, linkedRuleSuperseded: true);
+        }
+        else
+        {
+            evaluatedRules = [rule];
+        }
+
+        var evaluatedIds = evaluatedRules.Select(candidate => candidate.Id).ToList();
 
         var current = (await monitoringQueryService.Handle(new GetCurrentDeviceMeasurementsQuery(
                 command.OrganizationId, sourceEvidence.DeviceId, DateTimeOffset.UtcNow)))
@@ -162,20 +187,31 @@ public class IncidentCommandService(
             .FirstOrDefault();
 
         if (current is null)
-            return await RecordUnsafe(incident, command.UserId, "No fresh current measurement exists for the linked rule.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "No fresh current measurement exists for the linked rule.",
+                sourceEvidence.DeviceId, rule.Id, linkedRuleSuperseded, evaluatedIds);
 
         if (current.MeasuredAt < detection.LastEvidenceAt)
-            return await RecordUnsafe(incident, command.UserId, "The latest measurement is older than the risk evidence.", sourceEvidence.DeviceId);
+            return await RecordUnsafe(incident, command.UserId, "The latest measurement is older than the risk evidence.",
+                sourceEvidence.DeviceId, rule.Id, linkedRuleSuperseded, evaluatedIds);
 
-        var safe = !rule.Condition.Matches(current.VariableType, current.MeasurementValue.Value);
-        var snapshot = $"{rule.Condition.VariableType}|{rule.Condition.Operator}|{rule.Condition.Threshold}";
-        var reason = safe
-            ? "Fresh server-side evidence is within the safe side of the linked rule."
-            : "The latest fresh measurement still satisfies the linked risk rule.";
+        var safe = evaluatedRules.All(candidate =>
+            !candidate.Condition.Matches(current.VariableType, current.MeasurementValue.Value));
+        var snapshot = string.Join(";", evaluatedRules.Select(Snapshot));
+        string reason;
+        if (!linkedRuleSuperseded)
+            reason = safe
+                ? "Fresh server-side evidence is within the safe side of the linked rule."
+                : "The latest fresh measurement still satisfies the linked risk rule.";
+        else
+            reason = (safe
+                    ? "Fresh server-side evidence is within the safe side of the active rule that superseded the linked rule"
+                    : "The latest fresh measurement satisfies the active rule that superseded the linked rule")
+                + $" (original rule {Snapshot(rule)} kept as detection evidence).";
 
         var verification = incident.RecordSafetyVerification(
             command.UserId, safe, reason, current.DeviceId, current.Id,
-            current.MeasurementValue.Value, current.MeasuredAt, snapshot);
+            current.MeasurementValue.Value, current.MeasuredAt, snapshot,
+            rule.Id, linkedRuleSuperseded, evaluatedIds);
         await unitOfWork.CompleteAsync();
         return verification;
     }
@@ -210,11 +246,16 @@ public class IncidentCommandService(
                ?? throw new KeyNotFoundException("Incident not found.");
     }
 
+    private static string Snapshot(DetectionRule rule) =>
+        $"{rule.Condition.VariableType}|{rule.Condition.Operator}|{rule.Condition.Threshold}";
+
     private async Task<IncidentSafetyVerification> RecordUnsafe(
-        Incident incident, int userId, string reason, Guid? deviceId = null)
+        Incident incident, int userId, string reason, Guid? deviceId = null, Guid? linkedRuleId = null,
+        bool linkedRuleSuperseded = false, IEnumerable<Guid>? evaluatedRuleIds = null)
     {
         var verification = incident.RecordSafetyVerification(
-            userId, false, reason, deviceId, null, null, null, null);
+            userId, false, reason, deviceId, null, null, null, null,
+            linkedRuleId, linkedRuleSuperseded, evaluatedRuleIds);
         await unitOfWork.CompleteAsync();
         return verification;
     }

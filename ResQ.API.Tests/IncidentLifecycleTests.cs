@@ -27,7 +27,9 @@ using ResQ.API.Monitoring.Domain.Model.Commands;
 using ResQ.API.Monitoring.Domain.Services;
 using ResQ.API.Risk_Detection.Application.Internal.OutboundServices;
 using ResQ.API.Risk_Detection.Domain.Model.Commands;
+using ResQ.API.Risk_Detection.Domain.Model.Queries;
 using ResQ.API.Risk_Detection.Domain.Model.ValueObjects;
+using ResQ.API.Risk_Detection.Domain.Repositories;
 using ResQ.API.Risk_Detection.Domain.Services;
 using ResQ.API.Shared.Domain.Repositories;
 using ResQ.API.Shared.Infrastructure.Persistence.EFC.Configuration;
@@ -164,6 +166,73 @@ public sealed class IncidentLifecycleTests
         Assert.NotEmpty(alerts);
     }
 
+    [MySqlFact]
+    public async Task SupersededRuleIsVerifiedAgainstTheActiveReplacementAndKeepsOriginalEvidence()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        var incidentId = await RaiseCriticalIncident(provider, site);
+        var detectionRuleId = await LinkedRuleId(provider, incidentId);
+        await Run(provider, s => s.Handle(new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, Volunteer)));
+
+        // The threshold was misconfigured; the zone profile is edited (12 °C → 30 °C) and the old rule superseded
+        var replacementId = await ReplaceZoneRule(provider, site, "FIRE", 30m);
+
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 28.4m);
+        var verification = await Verify(provider, incidentId);
+
+        Assert.True(verification.Safe, verification.Reason);
+        Assert.True(verification.LinkedRuleSuperseded);
+        Assert.Equal(detectionRuleId, verification.LinkedRuleId);
+        Assert.Equal(replacementId.ToString(), verification.EvaluatedRuleIds);
+        Assert.StartsWith("TEMPERATURE_C|GreaterThan|30", verification.RuleSnapshot);
+        Assert.Contains("superseded", verification.Reason);
+        Assert.Contains("|12", verification.Reason);
+
+        await Run(provider, s => s.Handle(new ResolveIncidentAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, "Umbral corregido")));
+
+        // The original detection still points at the original rule and evidence
+        Assert.Equal(detectionRuleId, await LinkedRuleId(provider, incidentId));
+        var reloaded = await Load(provider, incidentId);
+        Assert.Equal(EIncidentStatus.Resolved, reloaded.Status);
+        var persisted = Assert.Single(reloaded.SafetyVerifications);
+        Assert.True(persisted.LinkedRuleSuperseded);
+        Assert.Equal(detectionRuleId, persisted.LinkedRuleId);
+    }
+
+    [MySqlFact]
+    public async Task SupersededRuleStaysUnsafeWhileTheReplacementStillMatchesOrNoReplacementExists()
+    {
+        using var database = new IsolatedMySql();
+        await using var provider = BuildServices(database);
+        var site = await SeedSite(provider);
+        var incidentId = await RaiseCriticalIncident(provider, site);
+        await Run(provider, s => s.Handle(new AssignIncidentToCurrentUserCommand(OrganizationId, incidentId, Volunteer)));
+
+        // The replacement threshold is still exceeded
+        await ReplaceZoneRule(provider, site, "FIRE", 25m);
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 28.4m);
+        var stillHot = await Verify(provider, incidentId);
+        Assert.False(stillHot.Safe);
+        Assert.True(stillHot.LinkedRuleSuperseded);
+        Assert.Contains("satisfies the active rule that superseded", stillHot.Reason);
+
+        // Only a rule for another risk type remains: nothing replaces the linked FIRE rule
+        await Task.Delay(TimeSpan.FromSeconds(1.1));
+        await ReplaceZoneRule(provider, site, "GAS_LEAK", 30m);
+        await Heartbeat(provider, site.DeviceId);
+        await Measure(provider, site.DeviceId, 20m);
+        var noReplacement = await Verify(provider, incidentId);
+        Assert.False(noReplacement.Safe);
+        Assert.Contains("no active rule", noReplacement.Reason);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Run(provider, s => s.Handle(new ResolveIncidentAsCurrentUserCommand(OrganizationId, incidentId, Volunteer, "x"))));
+    }
+
     private static async Task<(string Alert, string Zone)> AlertAndZoneStatus(ServiceProvider provider, Site site)
     {
         await using var scope = provider.CreateAsyncScope();
@@ -277,6 +346,28 @@ public sealed class IncidentLifecycleTests
     {
         await using var scope = provider.CreateAsyncScope();
         return await action(scope.ServiceProvider.GetRequiredService<IIncidentCommandService>());
+    }
+
+    private static async Task<Guid> LinkedRuleId(ServiceProvider provider, Guid incidentId)
+    {
+        var incident = await Load(provider, incidentId);
+        await using var scope = provider.CreateAsyncScope();
+        var detection = await scope.ServiceProvider.GetRequiredService<IRiskDetectionQueryService>()
+            .Handle(new GetRiskDetectionEvidenceQuery(OrganizationId, incident.RiskDetectionId!.Value));
+        return detection!.RuleId;
+    }
+
+    /// <summary>Mirrors PUT /monitoring/zones/{id}/profile: deactivate every zone rule, then configure the new one.</summary>
+    private static async Task<Guid> ReplaceZoneRule(ServiceProvider provider, Site site, string riskType, decimal threshold)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var rules = scope.ServiceProvider.GetRequiredService<IDetectionRuleCommandService>();
+        var repository = scope.ServiceProvider.GetRequiredService<IDetectionRuleRepository>();
+        foreach (var existing in await repository.FindByZoneAsync(OrganizationId, site.ZoneId))
+            await rules.Handle(new ChangeDetectionRuleStatusCommand(OrganizationId, existing.Id, false));
+        var created = await rules.Handle(new ConfigureDetectionRuleCommand(
+            OrganizationId, riskType, "Critical", "TEMPERATURE_C", EComparisonOperator.GreaterThan, threshold, site.ZoneId));
+        return created.Id;
     }
 
     private static Task<IncidentSafetyVerification> Verify(ServiceProvider provider, Guid incidentId) =>
